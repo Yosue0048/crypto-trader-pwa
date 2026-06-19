@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Crypto Trader PWA</title>
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#0f172a">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    body { background-color: #0f172a; color: #e2e8f0; }
+    .card { background-color: #1e293b; border: none; }
+    .btn-primary { background-color: #3b82f6; border: none; }
+    .form-select, .form-control { background-color: #334155; color: #e2e8f0; border: 1px solid #475569; }
+    .form-select:focus, .form-control:focus { background-color: #334155; color: #e2e8f0; border-color: #3b82f6; box-shadow: none; }
+    .historial-item { border-bottom: 1px solid #334155; padding: 10px 0; }
+    .badge { font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+<div class="container py-4">
+  <h1 class="text-center mb-4">📊 Crypto Trader con DeepSeek</h1>
+
+  <!-- Configuración -->
+  <div class="card mb-4">
+    <div class="card-header">⚙️ Configuración</div>
+    <div class="card-body">
+      <div class="mb-3">
+        <label class="form-label">Clave API de DeepSeek</label>
+        <input type="password" id="apiKeyInput" class="form-control" placeholder="sk-...">
+        <small class="text-muted">Se guardará cifrada en tu dispositivo.</small>
+      </div>
+      <div class="mb-3">
+        <label class="form-label">Frecuencia de análisis (minutos)</label>
+        <select id="frecuencia" class="form-select">
+          <option value="15">15 min</option>
+          <option value="30">30 min</option>
+          <option value="60" selected>1 hora</option>
+          <option value="120">2 horas</option>
+          <option value="180">3 horas</option>
+          <option value="240">4 horas</option>
+          <option value="1440">24 horas</option>
+          <option value="10080">1 semana</option>
+        </select>
+      </div>
+      <div class="mb-3">
+        <label class="form-label">Par de criptomoneda</label>
+        <select id="moneda" class="form-select">
+          <option value="BTC">BTC/USDT</option>
+          <option value="ETH">ETH/USDT</option>
+          <option value="BNB">BNB/USDT</option>
+          <option value="SOL">SOL/USDT</option>
+          <option value="ADA">ADA/USDT</option>
+          <option value="XRP">XRP/USDT</option>
+        </select>
+      </div>
+      <div class="mb-3">
+        <label class="form-label">Prompt para DeepSeek</label>
+        <textarea id="pregunta" class="form-control" rows="4">Deepseek, actúa como un trader profesional, borra caché revisa el mercado del par {moneda}/USDT actualizado, realiza un análisis detallado como trader profesional que eres, analiza los principales indicadores y modos de actuación de los mejores trader del mundo y proponme una respuesta que dependa de tu análisis (1-Hay que esperar, el mercado se torna (bajista o alcista pero ...(argumentación), 2- En el Timeframe Seleccionado Comprar/Vender, Entrada, TP (relación 1:2 mínimo) y SL. Este análisis se ejecutará automáticamente cada vez que se cumpla un ciclo de minutos del timeframe seleccionado. La entrada será la más ajusta siempre con análisis en 5 minutos.</textarea>
+        <small class="text-muted">Usa <code>{moneda}</code> para insertar la criptomoneda seleccionada.</small>
+      </div>
+      <button id="guardarConfig" class="btn btn-primary">💾 Guardar configuración</button>
+      <span id="estadoGuardado" class="ms-2"></span>
+    </div>
+  </div>
+
+  <!-- Acciones rápidas -->
+  <div class="d-flex gap-2 mb-4">
+    <button id="analizarAhora" class="btn btn-success">🔍 Analizar ahora</button>
+    <button id="iniciarSync" class="btn btn-warning">🔄 Iniciar sincronización periódica</button>
+  </div>
+
+  <!-- Último análisis -->
+  <div class="card mb-4">
+    <div class="card-header">📌 Último análisis</div>
+    <div class="card-body" id="ultimoAnalisis">Cargando...</div>
+  </div>
+
+  <!-- Historial -->
+  <div class="card">
+    <div class="card-header">📜 Historial</div>
+    <div class="card-body" id="historialContainer" style="max-height: 300px; overflow-y: auto;">
+      <p class="text-muted">Sin registros aún.</p>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/dexie@3.2.4/dist/dexie.js"></script>
+<script>
+  // ========== BASE DE DATOS (Dexie) ==========
+  const db = new Dexie('CryptraderDB');
+  db.version(1).stores({
+    config: 'key',
+    historial: '++id, timestamp'
+  });
+
+  // ========== CIFRADO / DESCIFRADO ==========
+  const CLAVE_FIJA = 'cryptrader-default-secret-2025'; // Cambiar en producción
+
+  async function derivarClave(salt) {
+    const enc = new TextEncoder();
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw', enc.encode(CLAVE_FIJA), 'PBKDF2', false, ['deriveBits', 'deriveKey']
+    );
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+      keyMaterial,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  }
+
+  async function cifrar(texto) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await derivarClave(salt);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const encoded = new TextEncoder().encode(texto);
+    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+    return {
+      ciphertext: btoa(String.fromCharCode(...new Uint8Array(ciphertext))),
+      iv: btoa(String.fromCharCode(...iv)),
+      salt: btoa(String.fromCharCode(...salt))
+    };
+  }
+
+  async function descifrar(ciphertextB64, ivB64, saltB64) {
+    const salt = Uint8Array.from(atob(saltB64), c => c.charCodeAt(0));
+    const iv = Uint8Array.from(atob(ivB64), c => c.charCodeAt(0));
+    const ciphertext = Uint8Array.from(atob(ciphertextB64), c => c.charCodeAt(0));
+    const key = await derivarClave(salt);
+    const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
+    return new TextDecoder().decode(decrypted);
+  }
+
+  // ========== REGISTRO DEL SERVICE WORKER ==========
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js')
+        .then(reg => {
+          console.log('SW registrado:', reg);
+          // Solicitar permiso de notificaciones
+          if (Notification.permission === 'default') {
+            Notification.requestPermission();
+          }
+          // Verificar soporte Periodic Sync
+          if ('periodicSync' in reg) {
+            console.log('✅ Periodic Background Sync disponible');
+          } else {
+            console.warn('❌ Periodic Background Sync NO disponible');
+          }
+        })
+        .catch(err => console.error('Error en SW:', err));
+    });
+  }
+
+  // ========== UI ==========
+  const apiKeyInput = document.getElementById('apiKeyInput');
+  const frecuenciaSelect = document.getElementById('frecuencia');
+  const monedaSelect = document.getElementById('moneda');
+  const preguntaTextarea = document.getElementById('pregunta');
+  const guardarBtn = document.getElementById('guardarConfig');
+  const estadoSpan = document.getElementById('estadoGuardado');
+  const analizarBtn = document.getElementById('analizarAhora');
+  const iniciarSyncBtn = document.getElementById('iniciarSync');
+  const ultimoDiv = document.getElementById('ultimoAnalisis');
+  const historialDiv = document.getElementById('historialContainer');
+
+  // Cargar configuración guardada al iniciar
+  async function cargarConfiguracion() {
+    const configGuardada = await db.config.get('config');
+    if (configGuardada) {
+      frecuenciaSelect.value = configGuardada.frecuencia || 60;
+      monedaSelect.value = configGuardada.moneda || 'BTC';
+      preguntaTextarea.value = configGuardada.pregunta || preguntaTextarea.value;
+      // No mostramos la API key por seguridad, pero indicamos que está guardada
+      if (configGuardada.apiKeyCifrada) {
+        apiKeyInput.value = '••••••••••••••••';
+        apiKeyInput.dataset.guardada = 'true';
+      }
+    }
+    await mostrarUltimoAnalisis();
+    await mostrarHistorial();
+  }
+
+  // Guardar configuración
+  guardarBtn.addEventListener('click', async () => {
+    const apiKey = apiKeyInput.value.trim();
+    if (!apiKey && !apiKeyInput.dataset.guardada) {
+      alert('Debes introducir una API Key.');
+      return;
+    }
+
+    let datos = {
+      frecuencia: frecuenciaSelect.value,
+      moneda: monedaSelect.value,
+      pregunta: preguntaTextarea.value
+    };
+
+    if (apiKey && apiKey !== '••••••••••••••••') {
+      // Cifrar y guardar
+      const cifrado = await cifrar(apiKey);
+      datos.apiKeyCifrada = cifrado.ciphertext;
+      datos.iv = cifrado.iv;
+      datos.salt = cifrado.salt;
+      apiKeyInput.dataset.guardada = 'true';
+      apiKeyInput.value = '••••••••••••••••';
+    } else if (apiKeyInput.dataset.guardada) {
+      // Mantener la clave guardada (no sobreescribir)
+      const antigua = await db.config.get('config');
+      if (antigua) {
+        datos.apiKeyCifrada = antigua.apiKeyCifrada;
+        datos.iv = antigua.iv;
+        datos.salt = antigua.salt;
+      }
+    }
+
+    await db.config.put({ key: 'config', ...datos });
+    estadoSpan.textContent = '✅ Configuración guardada correctamente.';
+    setTimeout(() => estadoSpan.textContent = '', 3000);
+  });
+
+  // Función para llamar a DeepSeek (usa la clave descifrada)
+  async function ejecutarAnalisis() {
+    const config = await db.config.get('config');
+    if (!config || !config.apiKeyCifrada) throw new Error('Configuración incompleta: falta API Key.');
+
+    const apiKey = await descifrar(config.apiKeyCifrada, config.iv, config.salt);
+    const pregunta = config.pregunta.replace('{moneda}', config.moneda);
+    const moneda = config.moneda;
+
+    const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model: 'deepseek-chat',
+        messages: [
+          { role: 'system', content: 'Eres un trader profesional experto en criptomonedas.' },
+          { role: 'user', content: pregunta }
+        ],
+        temperature: 0.7,
+        max_tokens: 1000
+      })
+    });
+
+    if (!response.ok) {
+      const err = await response.json();
+      throw new Error(err.error?.message || `Error HTTP: ${response.status}`);
+    }
+
+    const data = await response.json();
+    const respuesta = data.choices[0].message.content;
+
+    // Guardar en historial
+    await db.historial.add({
+      fecha: new Date().toISOString(),
+      moneda,
+      pregunta,
+      respuesta,
+      timestamp: Date.now()
+    });
+
+    return respuesta;
+  }
+
+  // Analizar ahora (botón)
+  analizarBtn.addEventListener('click', async () => {
+    try {
+      analizarBtn.disabled = true;
+      analizarBtn.textContent = '⏳ Analizando...';
+      await ejecutarAnalisis();
+      await mostrarUltimoAnalisis();
+      await mostrarHistorial();
+    } catch (error) {
+      alert('Error: ' + error.message);
+    } finally {
+      analizarBtn.disabled = false;
+      analizarBtn.textContent = '🔍 Analizar ahora';
+    }
+  });
+
+  // Mostrar último análisis
+  async function mostrarUltimoAnalisis() {
+    const ultimo = await db.historial.orderBy('timestamp').last();
+    if (ultimo) {
+      const fecha = new Date(ultimo.timestamp).toLocaleString();
+      ultimoDiv.innerHTML = `
+        <p><strong>${ultimo.moneda}/USDT</strong> — ${fecha}</p>
+        <pre style="white-space: pre-wrap; background:#0f172a; padding:10px; border-radius:5px;">${ultimo.respuesta}</pre>
+      `;
+    } else {
+      ultimoDiv.innerHTML = '<p class="text-muted">Aún no hay análisis. Configura y pulsa "Analizar ahora".</p>';
+    }
+  }
+
+  // Mostrar historial
+  async function mostrarHistorial() {
+    const historial = await db.historial.orderBy('timestamp').reverse().limit(20).toArray();
+    if (historial.length === 0) {
+      historialDiv.innerHTML = '<p class="text-muted">Sin registros aún.</p>';
+      return;
+    }
+    historialDiv.innerHTML = historial.map(item => {
+      const fecha = new Date(item.timestamp).toLocaleString();
+      const preview = item.respuesta.length > 100 ? item.respuesta.substring(0, 100) + '...' : item.respuesta;
+      return `
+        <div class="historial-item">
+          <strong>${item.moneda}/USDT</strong> <span class="badge bg-secondary">${fecha}</span>
+          <p class="mb-0 mt-1"><small>${preview}</small></p>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // Iniciar sincronización periódica
+  iniciarSyncBtn.addEventListener('click', async () => {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      if (!('periodicSync' in reg)) {
+        alert('Tu navegador no soporta Periodic Background Sync. Solo funcionará con la app abierta.');
+        return;
+      }
+
+      const config = await db.config.get('config');
+      if (!config) {
+        alert('Guarda primero la configuración.');
+        return;
+      }
+
+      const minutos = parseInt(config.frecuencia);
+      await reg.periodicSync.register('deepseek-analysis', {
+        minInterval: minutos * 60 * 1000
+      });
+      alert(`✅ Sincronización programada cada ${minutos} minutos. La app puede ejecutarse incluso cerrada.`);
+    } catch (error) {
+      alert('Error al registrar sincronización: ' + error.message);
+    }
+  });
+
+  // Iniciar todo
+  cargarConfiguracion();
+</script>
+</body>
+</html>
