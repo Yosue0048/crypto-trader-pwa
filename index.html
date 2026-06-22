@@ -222,49 +222,52 @@
 
   // Función para llamar a DeepSeek (usa la clave descifrada)
   async function ejecutarAnalisis() {
-    const config = await db.config.get('config');
-    if (!config || !config.apiKeyCifrada) throw new Error('Configuración incompleta: falta API Key.');
+  const config = await db.config.get('config');
+  if (!config || !config.apiKeyCifrada) throw new Error('Configuración incompleta: falta API Key.');
 
-    const apiKey = await descifrar(config.apiKeyCifrada, config.iv, config.salt);
-    const pregunta = config.pregunta.replace('{moneda}', config.moneda);
-    const moneda = config.moneda;
+  const apiKey = await descifrar(config.apiKeyCifrada, config.iv, config.salt);
+  const pregunta = config.pregunta.replace('{moneda}', config.moneda);
+  const moneda = config.moneda;
 
-    const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: 'deepseek-chat',
-        messages: [
-          { role: 'system', content: 'Eres un trader profesional experto en criptomonedas.' },
-          { role: 'user', content: pregunta }
-        ],
-        temperature: 0.7,
-        max_tokens: 1000
-      })
-    });
+  // --- Cambios para OpenRouter ---
+  const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`,
+      'HTTP-Referer': 'https://yosue0048.github.io',  // Reemplaza con tu URL real
+      'X-Title': 'Crypto Trader PWA'
+    },
+    body: JSON.stringify({
+      model: 'deepseek/deepseek-chat',  // DeepSeek a través de OpenRouter
+      messages: [
+        { role: 'system', content: 'Eres un trader profesional experto en criptomonedas.' },
+        { role: 'user', content: pregunta }
+      ],
+      temperature: 0.7,
+      max_tokens: 1000
+    })
+  });
 
-    if (!response.ok) {
-      const err = await response.json();
-      throw new Error(err.error?.message || `Error HTTP: ${response.status}`);
-    }
-
-    const data = await response.json();
-    const respuesta = data.choices[0].message.content;
-
-    // Guardar en historial
-    await db.historial.add({
-      fecha: new Date().toISOString(),
-      moneda,
-      pregunta,
-      respuesta,
-      timestamp: Date.now()
-    });
-
-    return respuesta;
+  if (!response.ok) {
+    const err = await response.json();
+    throw new Error(err.error?.message || `Error HTTP: ${response.status}`);
   }
+
+  const data = await response.json();
+  const respuesta = data.choices[0].message.content;
+
+  // Guardar en historial
+  await db.historial.add({
+    fecha: new Date().toISOString(),
+    moneda,
+    pregunta,
+    respuesta,
+    timestamp: Date.now()
+  });
+
+  return respuesta;
+}
 
   // Analizar ahora (botón)
   analizarBtn.addEventListener('click', async () => {
