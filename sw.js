@@ -126,10 +126,10 @@ async function descifrar(ciphertextBase64, ivBase64, saltBase64) {
 
 // Llamada a la API de DeepSeek (debe ser rápida, < 30 s)
 async function llamarDeepSeek(apiKey, pregunta, moneda) {
-  const url = 'https://api.deepseek.com/v1/chat/completions';
+  const url = 'https://openrouter.ai/api/v1/chat/completions';
   const prompt = pregunta.replace('{moneda}', moneda);
   const body = JSON.stringify({
-    model: 'deepseek-chat',
+    model: 'deepseek/deepseek-chat',
     messages: [
       { role: 'system', content: 'Eres un trader profesional experto en criptomonedas.' },
       { role: 'user', content: prompt }
@@ -141,11 +141,16 @@ async function llamarDeepSeek(apiKey, pregunta, moneda) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`
+      'Authorization': `Bearer ${apiKey}`,
+      'HTTP-Referer': 'https://yosue0048.github.io',
+      'X-Title': 'Crypto Trader PWA'
     },
     body
   });
-  if (!response.ok) throw new Error(`Error HTTP: ${response.status}`);
+  if (!response.ok) {
+    const err = await response.json();
+    throw new Error(err.error?.message || `Error HTTP: ${response.status}`);
+  }
   const data = await response.json();
   return data.choices[0].message.content;
 }
